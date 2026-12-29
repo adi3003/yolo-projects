@@ -1,0 +1,10 @@
+# Light packages for the fast tests. No PyTorch and no model downloads.
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+numpy>=1.26
+pillow>=10.1
+pyyaml>=6.0
+opencv-python-headless>=4.9
+pytest>=8
+httpx>=0.27

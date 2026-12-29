@@ -1,0 +1,9 @@
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+numpy>=1.26
+pillow>=10.1
+pyyaml>=6.0
+ultralytics>=8.4.260,<9
+# Text encoder for find-by-text and safety-gear-check. A ZIP link, so Git is not needed.
+clip @ https://github.com/ultralytics/CLIP/archive/294e85f96fe82420faaf7bc07773efe869157ac2.zip
