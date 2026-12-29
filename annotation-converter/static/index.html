@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotation converter</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+.choices{display:flex;flex-wrap:wrap;gap:10px 18px;border:0;padding:0;margin:0 0 16px}
+.choices legend{padding:0;margin-bottom:6px;font-size:.9rem}
+.size{display:grid;grid-template-columns:repeat(2,minmax(0,130px));gap:12px;margin-top:10px}
+.size input{width:100%}
+details{margin-top:16px}summary{cursor:pointer}
+#issues td{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Annotation converter</h1>
+  <p class="soft">Convert object detection labels between YOLO, Pascal VOC and COCO, and find the bad ones before you train. Everything runs on this computer.</p>
+</header>
+<main class="grid">
+  <section class="card">
+    <fieldset class="choices"><legend>Convert to</legend>
+      <label><input type="radio" name="target" value="coco" checked> COCO</label>
+      <label><input type="radio" name="target" value="voc"> Pascal VOC</label>
+      <label><input type="radio" name="target" value="yolo"> YOLO</label>
+    </fieldset>
+    <label class="drop" id="drop"><input type="file" accept=".zip" aria-label="Choose a ZIP of labels">
+      <b>Choose a ZIP of labels</b><br><span class="soft">or drop it here, up to 15 MB. The format is found automatically.</span></label>
+    <div class="row">
+      <button class="quiet" id="sample-1">Try YOLO with mistakes</button>
+      <button class="quiet" id="sample-2">Try VOC</button>
+      <button class="quiet" id="sample-3">Try COCO</button>
+    </div>
+    <details><summary>My YOLO ZIP has no images</summary>
+      <p class="soft" style="margin-top:10px">YOLO labels do not store the image size. If the images are not in the ZIP, type one size that is right for all of them.</p>
+      <div class="size">
+        <label class="field">Width<input type="number" id="width" min="1"></label>
+        <label class="field">Height<input type="number" id="height" min="1"></label>
+      </div>
+    </details>
+    <div id="status" class="status" role="status"></div>
+  </section>
+  <section class="card">
+    <h2>Report</h2>
+    <p id="empty" class="soft">The counts, the problems and the new labels will appear here.</p>
+    <div id="result" hidden>
+      <div class="stats"><div><b id="formats"></b><span>conversion</span></div><div><b id="images"></b><span>images</span></div><div><b id="boxes"></b><span>good boxes</span></div><div><b id="bad"></b><span>problems</span></div></div>
+      <button id="save">Download new labels</button>
+      <h2 style="margin-top:22px">Classes</h2>
+      <table><thead><tr><th>Class</th><th class="num">Boxes</th></tr></thead><tbody id="classes"></tbody></table>
+      <p class="soft" id="empty-images" style="margin-top:10px"></p>
+      <h2 style="margin-top:22px">Problems</h2>
+      <p id="problems"></p>
+      <div class="scroll" id="issue-table"><table><thead><tr><th>Where</th><th>Problem</th><th>Detail</th><th>What I did</th></tr></thead><tbody id="issues"></tbody></table></div>
+      <p class="soft" id="more" style="margin-top:10px"></p>
+    </div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+let latest = null;
+
+async function run(file) {
+  const target = document.querySelector("input[name=target]:checked").value;
+  const form = new FormData();
+  form.append("file", file);
+  form.append("target", target);
+  for (const id of ["width", "height"]) if ($(id).value) form.append(id, $(id).value);
+  setStatus("Checking the labels", "busy");
+  try {
+    latest = await (await callApi("/api/convert", { method: "POST", body: form })).json();
+    latest.fileName = `labels-${target}.zip`;
+    show(latest);
+    setStatus("Done.");
+  } catch (error) { setStatus(error.message, "error"); }
+}
+
+function fillTable(id, rows, numberColumn = -1) {
+  $(id).replaceChildren(...rows.map((values) => {
+    const row = document.createElement("tr");
+    values.forEach((value, i) => {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      if (i === numberColumn) cell.className = "num";
+    });
+    return row;
+  }));
+}
+
+function show(data) {
+  const total = Object.values(data.problems).reduce((sum, count) => sum + count, 0);
+  $("formats").textContent = `${data.from} to ${data.to}`;
+  $("images").textContent = data.images;
+  $("boxes").textContent = data.boxes;
+  $("bad").textContent = total;
+  $("empty-images").textContent = data.empty_images ? `${data.empty_images} images have no boxes.` : "";
+  $("problems").textContent = total
+    ? Object.entries(data.problems).map(([name, count]) => `${count} ${name}`).join(", ") + "."
+    : "No problems found.";
+  $("more").textContent = total > data.issues.length ? `Showing the first ${data.issues.length}. The full list is report.csv in the ZIP.` : "";
+  $("issue-table").hidden = !total;
+  fillTable("classes", data.classes.map((item) => [item.name, item.boxes]), 1);
+  fillTable("issues", data.issues.map((item) => [item.file, item.problem, item.detail, item.action]));
+  $("result").hidden = false;
+  $("empty").hidden = true;
+}
+
+setupDrop("drop", run);
+$("save").addEventListener("click", () => {
+  const bytes = Uint8Array.from(atob(latest.zip_base64), (letter) => letter.charCodeAt(0));
+  download(latest.fileName, new Blob([bytes], { type: "application/zip" }));
+});
+const trySample = (name, target) => {
+  document.querySelector(`input[name=target][value=${target}]`).checked = true;
+  loadSample(name).then(run).catch((error) => setStatus(error.message, "error"));
+};
+$("sample-1").addEventListener("click", () => trySample("yolo-with-mistakes.zip", "coco"));
+$("sample-2").addEventListener("click", () => trySample("voc.zip", "yolo"));
+$("sample-3").addEventListener("click", () => trySample("coco.zip", "voc"));
+</script>
+</body>
+</html>
