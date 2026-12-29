@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zone monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+#frame{width:100%;cursor:crosshair;margin-top:14px}
+#zone{width:100%}
+#video,#heat{width:100%}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Zone monitor</h1>
+  <p class="soft">Mark an area in a short video and see how many people came in, how long each one stayed, and where they stood. Everything runs on this computer.</p>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>1. Choose a video</h2>
+    <label class="drop" id="drop"><input type="file" accept="video/*" aria-label="Choose a video">
+      <b>Choose a video</b><br><span class="soft">or drop it here, up to 15 MB and 60 seconds</span></label>
+    <div class="row"><button class="quiet" id="sample">Try sample video</button></div>
+    <div id="setup" hidden>
+      <h2 style="margin-top:22px">2. Mark the area</h2>
+      <p class="soft">Click the picture to add corners, in order around the area. A person is inside when their feet are inside.</p>
+      <canvas id="frame" class="preview" role="img" aria-label="First picture of the video with the marked area"></canvas>
+      <div class="row"><button class="quiet" id="clear">Draw a new area</button></div>
+      <div class="row"><label class="field" style="width:100%">Corners, as across,down in percent
+        <input type="text" id="zone" value="0,45 100,45 100,100 0,100" autocomplete="off"></label></div>
+      <div class="row"><label class="field">Mark stays longer than (seconds)
+        <input type="number" id="limit" value="5" min="0.5" max="60" step="0.5"></label></div>
+      <div class="row"><button id="watch">Watch the area</button></div>
+    </div>
+    <div id="status" class="status" role="status"></div>
+  </section>
+  <section class="card">
+    <h2>Result</h2>
+    <p id="empty" class="soft">The visits, the marked video and the heat picture will appear here.</p>
+    <div id="result" hidden>
+      <div class="stats"><div><b id="count"></b><span>visits</span></div><div><b id="peak"></b><span>most people at once</span></div><div><b id="average"></b><span>average stay (s)</span></div><div><b id="long"></b><span>long stays</span></div></div>
+      <video id="video" class="preview" controls muted playsinline></video>
+      <div class="row"><button id="csv">Download CSV</button><a class="button quiet" id="save" download="zone.webm">Download video</a></div>
+      <h2 style="margin-top:22px">Where people stood</h2>
+      <img id="heat" class="preview" alt="First picture of the video. Stronger orange shows where people stood for more time.">
+      <p class="soft" style="margin-top:8px">Stronger orange means more time.</p>
+      <h2 style="margin-top:22px">Each visit</h2>
+      <div class="scroll"><table><thead><tr><th class="num">Person</th><th class="num">Came at (s)</th><th class="num">Left at (s)</th><th class="num">Stayed (s)</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    </div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+let chosenFile = null;
+let picture = null;        // first frame of the video, or null if the browser cannot show it
+let latest = null;
+
+// "0,45 100,45" -> [[0, 45], [100, 45]]. Unfinished text while typing gives fewer corners.
+const corners = () => $("zone").value.trim().split(/\s+/).map((pair) => pair.split(",").map(Number))
+  .filter((pair) => pair.length === 2 && pair.every((value) => value >= 0 && value <= 100));
+
+// Show the first frame. Some formats work on the server but not in the browser, so this may fail.
+function firstFrame(file) {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.preload = "auto";
+    video.onloadeddata = () => {
+      const copy = document.createElement("canvas");
+      copy.width = video.videoWidth;
+      copy.height = video.videoHeight;
+      copy.getContext("2d").drawImage(video, 0, 0);
+      URL.revokeObjectURL(video.src);
+      resolve(copy);
+    };
+    video.onerror = () => resolve(null);
+    video.src = URL.createObjectURL(file);
+  });
+}
+
+function drawZone() {
+  const canvas = $("frame");
+  const width = canvas.width = picture ? picture.width : 640;
+  const height = canvas.height = picture ? picture.height : 360;
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#4b5563";
+  pen.fillRect(0, 0, width, height);
+  if (picture) pen.drawImage(picture, 0, 0);
+  const points = corners().map(([x, y]) => [x * width / 100, y * height / 100]);
+  if (!points.length) return;
+  pen.beginPath();
+  points.forEach(([x, y], i) => (i ? pen.lineTo(x, y) : pen.moveTo(x, y)));
+  pen.closePath();
+  pen.fillStyle = "rgba(255,200,0,.25)";
+  pen.fill();
+  pen.strokeStyle = pen.fillStyle = "#ffc800";
+  pen.lineWidth = width / 250;
+  pen.stroke();
+  for (const [x, y] of points) { pen.beginPath(); pen.arc(x, y, width / 100, 0, 7); pen.fill(); }
+}
+
+async function choose(file) {
+  chosenFile = file;
+  picture = await firstFrame(file);
+  $("setup").hidden = false;
+  setStatus(picture ? "" : "This browser cannot show the video, but you can still type the corners.");
+  drawZone();
+}
+
+$("frame").addEventListener("click", (event) => {
+  const area = $("frame").getBoundingClientRect();
+  const x = Math.round(100 * (event.clientX - area.left) / area.width);
+  const y = Math.round(100 * (event.clientY - area.top) / area.height);
+  $("zone").value = `${$("zone").value} ${x},${y}`.trim();
+  drawZone();
+});
+$("zone").addEventListener("input", drawZone);
+$("clear").addEventListener("click", () => {
+  $("zone").value = "";
+  drawZone();
+  setStatus("Click the picture at each corner of the new area.");
+});
+
+async function showProgress() {
+  try {
+    const { done, total } = await (await callApi("/api/progress")).json();
+    if (done && $("watch").disabled) setStatus(`Frame ${done}${total ? " of " + total : ""}`, "busy");
+  } catch { /* the next tick tries again */ }
+}
+
+$("watch").addEventListener("click", async () => {
+  const form = new FormData();
+  form.append("file", chosenFile);
+  form.append("zone", $("zone").value);
+  form.append("limit", $("limit").value);
+  $("watch").disabled = true;
+  setStatus("Loading the model. The first run also downloads the weights, about 20 MB.", "busy");
+  const timer = setInterval(showProgress, 1000);
+  try {
+    latest = await (await callApi("/api/watch", { method: "POST", body: form })).json();
+    show(latest);
+    setStatus("Done.");
+  } catch (error) { setStatus(error.message, "error"); }
+  clearInterval(timer);
+  $("watch").disabled = false;
+});
+
+function show(data) {
+  $("count").textContent = data.count;
+  $("peak").textContent = data.peak;
+  $("average").textContent = data.average_seconds;
+  $("long").textContent = data.long_visits;
+  $("video").src = $("save").href = data.video_url;
+  $("heat").src = data.heat_url;
+  $("rows").replaceChildren(...data.visits.map((visit) => {
+    const row = document.createElement("tr");
+    for (const value of [visit.person, visit.came.toFixed(1), visit.left.toFixed(1), visit.seconds.toFixed(1)]) {
+      const cell = row.insertCell();
+      cell.className = "num";
+      cell.textContent = value;
+    }
+    const mark = row.insertCell();
+    if (visit.long) {
+      const tag = document.createElement("span");
+      tag.className = "tag bad";
+      tag.textContent = "long stay";
+      mark.append(tag);
+    }
+    return row;
+  }));
+  $("result").hidden = false;
+  $("empty").hidden = true;
+}
+
+setupDrop("drop", choose);
+$("sample").addEventListener("click", () => loadSample("people.webm").then(choose).catch((error) => setStatus(error.message, "error")));
+$("csv").addEventListener("click", () => download("visits.csv", latest.csv, "text/csv"));
+</script>
+</body>
+</html>
