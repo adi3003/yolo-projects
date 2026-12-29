@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YOLO version comparison</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+.checks{display:flex;flex-wrap:wrap;gap:6px 16px;margin:14px 0 0;padding:0;border:0}
+.checks legend{padding:0;margin-bottom:6px;font-size:.9rem}
+.boards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px}
+.boards h3{font-size:1rem;margin:0 0 6px}
+.boards p{font-size:.9rem;margin:6px 0 0}
+.stack{display:grid;gap:20px;padding-bottom:48px}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>YOLO version comparison</h1>
+  <p class="soft">Send one photo through seven YOLO versions and see what each one finds, how long it takes and how big it is. Everything runs on this computer.</p>
+</header>
+<main class="stack">
+  <section class="card">
+    <label class="drop" id="drop"><input type="file" accept="image/jpeg,image/png,image/webp,image/bmp" aria-label="Choose a photo">
+      <b>Choose a photo</b><br><span class="soft">or drop it here, up to 15 MB</span></label>
+    <div class="row">
+      <button class="quiet" id="sample-1">Try bicycles sample</button>
+      <button class="quiet" id="sample-2">Try desk sample</button>
+    </div>
+    <fieldset class="checks" id="models"><legend>Versions to run</legend></fieldset>
+    <div class="row">
+      <label class="field">Lowest score to show (0.05 to 0.95)
+        <input type="number" id="confidence" value="0.25" min="0.05" max="0.95" step="0.05"></label>
+    </div>
+    <div id="status" class="status" role="status"></div>
+  </section>
+  <section class="card" id="result" hidden>
+    <h2>Summary</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Version</th><th class="num">Objects</th><th class="num">Time (ms)</th><th class="num">File size (MB)</th><th>What it found</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p class="soft" style="margin-top:12px">More boxes does not mean better. Look at the pictures to see which boxes are right. Time is the middle of 3 runs on this computer.</p>
+  </section>
+  <section class="card" id="pictures" hidden>
+    <h2>Side by side</h2>
+    <div class="boards" id="boards"></div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const buttons = ["sample-1", "sample-2"];
+
+// Add an element with safe text to a parent.
+function add(parent, tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  parent.append(node);
+  return node;
+}
+
+// The same label gets the same colour in every picture. After eight labels the rest are grey.
+function pickColours(results) {
+  const labels = [...new Set(results.flatMap((r) => Object.keys(r.labels)))];
+  return Object.fromEntries(labels.map((label, i) => [label, COLOURS[i] || "#6b7280"]));
+}
+
+function drawBoxes(canvas, image, data, objects, colours) {
+  canvas.width = data.width;
+  canvas.height = data.height;
+  const pen = canvas.getContext("2d");
+  const size = Math.max(12, data.width / 40);
+  pen.drawImage(image, 0, 0, data.width, data.height);
+  pen.lineWidth = Math.max(2, data.width / 300);
+  pen.font = `600 ${size}px system-ui, sans-serif`;
+  for (const { label, score, box: [x1, y1, x2, y2] } of objects) {
+    pen.strokeStyle = colours[label];
+    pen.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    const text = `${label} ${score.toFixed(2)}`;
+    const top = Math.max(0, y1 - size * 1.3);
+    const wide = pen.measureText(text).width + size * 0.6;
+    const left = Math.max(0, Math.min(x1, data.width - wide));   // keep the label inside the picture
+    pen.fillStyle = "rgba(0,0,0,.72)";
+    pen.fillRect(left, top, wide, size * 1.3);
+    pen.fillStyle = "#fff";
+    pen.fillText(text, left + size * 0.3, top + size);
+  }
+}
+
+async function run(file) {
+  const chosen = [...document.querySelectorAll("#models input:checked")].map((box) => box.value);
+  if (!chosen.length) return setStatus("Choose at least one version.", "error");
+  setStatus("Running the models. The first run also downloads the weights, about 5 MB each.", "busy");
+  buttons.forEach((id) => { $(id).disabled = true; });
+  const form = new FormData();
+  form.append("file", file);
+  form.append("models", chosen.join(","));
+  form.append("confidence", $("confidence").value);
+  try {
+    const data = await (await callApi("/api/compare", { method: "POST", body: form })).json();
+    await show(file, data);
+    setStatus("Done.");
+  } catch (error) { setStatus(error.message, "error"); }
+  buttons.forEach((id) => { $(id).disabled = false; });
+}
+
+async function show(file, data) {
+  const image = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const colours = pickColours(data.results);
+  $("rows").replaceChildren();
+  $("boards").replaceChildren();
+  for (const item of data.results) {
+    const found = Object.entries(item.labels).map(([label, count]) => `${count} ${label}`).join(", ") || "nothing";
+    const row = add($("rows"), "tr");
+    add(row, "td", item.name);
+    add(row, "td", item.count, "num");
+    add(row, "td", item.ms.toFixed(1), "num");
+    add(row, "td", item.size_mb.toFixed(1), "num");
+    add(row, "td", found);
+
+    const board = add($("boards"), "div");
+    add(board, "h3", item.name);
+    const canvas = add(board, "canvas", "", "preview");
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", `${item.name} found ${found}`);
+    drawBoxes(canvas, image, data, item.objects, colours);
+    add(board, "p", `${item.count} objects in ${item.ms.toFixed(1)} ms`, "soft");
+  }
+  $("result").hidden = $("pictures").hidden = false;
+}
+
+async function listModels() {
+  for (const { id, name } of await (await callApi("/api/models")).json()) {
+    const label = add($("models"), "label");
+    const box = document.createElement("input");
+    Object.assign(box, { type: "checkbox", value: id, checked: true });
+    label.append(box, " " + name);
+  }
+}
+
+listModels().catch((error) => setStatus(error.message, "error"));
+setupDrop("drop", run);
+const trySample = (name) => loadSample(name).then(run).catch((error) => setStatus(error.message, "error"));
+$("sample-1").addEventListener("click", () => trySample("bicycles.jpg"));
+$("sample-2").addEventListener("click", () => trySample("desk.jpg"));
+</script>
+</body>
+</html>
