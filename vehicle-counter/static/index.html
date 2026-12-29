@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vehicle counter</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+#frame{width:100%;cursor:crosshair;margin-top:14px}
+.ends{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
+.ends input{width:100%}
+#video{width:100%}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Vehicle counter</h1>
+  <p class="soft">Choose a short road video, draw a line, and count the vehicles that cross it in each direction. Everything runs on this computer.</p>
+</header>
+<main class="grid">
+  <section class="card">
+    <h2>1. Choose a video</h2>
+    <label class="drop" id="drop"><input type="file" accept="video/*" aria-label="Choose a video">
+      <b>Choose a video</b><br><span class="soft">or drop it here, up to 15 MB and 60 seconds</span></label>
+    <div class="row"><button class="quiet" id="sample">Try sample video</button></div>
+    <div id="setup" hidden>
+      <h2 style="margin-top:22px">2. Set the line</h2>
+      <p class="soft">Click the picture twice: first one end of the line, then the other. The arrow shows which way counts as in.</p>
+      <canvas id="frame" class="preview" role="img" aria-label="First picture of the video with the counting line"></canvas>
+      <div class="ends">
+        <label class="field">Start, across %<input type="number" id="x1" min="0" max="100" value="0"></label>
+        <label class="field">Start, down %<input type="number" id="y1" min="0" max="100" value="50"></label>
+        <label class="field">End, across %<input type="number" id="x2" min="0" max="100" value="100"></label>
+        <label class="field">End, down %<input type="number" id="y2" min="0" max="100" value="50"></label>
+      </div>
+      <div class="row"><button id="count">Count vehicles</button><button class="quiet" id="swap">Swap in and out</button></div>
+    </div>
+    <div id="status" class="status" role="status"></div>
+  </section>
+  <section class="card">
+    <h2>Result</h2>
+    <p id="empty" class="soft">The counts and the marked video will appear here.</p>
+    <div id="result" hidden>
+      <div class="stats"><div><b id="in"></b><span>in</span></div><div><b id="out"></b><span>out</span></div><div><b id="time"></b><span>seconds to process</span></div></div>
+      <video id="video" class="preview" controls muted playsinline></video>
+      <div class="row"><button id="csv">Download CSV</button><a class="button quiet" id="save" download="counted.webm">Download video</a></div>
+      <h2 style="margin-top:22px">By type</h2>
+      <table><thead><tr><th>Vehicle</th><th class="num">In</th><th class="num">Out</th></tr></thead><tbody id="types"></tbody></table>
+      <h2 style="margin-top:22px">Each crossing</h2>
+      <div class="scroll"><table><thead><tr><th class="num">Time (s)</th><th class="num">Vehicle number</th><th>Type</th><th>Direction</th></tr></thead><tbody id="events"></tbody></table></div>
+    </div>
+  </section>
+</main>
+<script src="/static/ui.js"></script>
+<script>
+const ENDS = ["x1", "y1", "x2", "y2"];
+let chosenFile = null;
+let picture = null;        // first frame of the video, or null if the browser cannot show it
+let nextEnd = 1;           // the next click sets this end of the line
+let latest = null;
+
+const lineValues = () => ENDS.map((id) => Math.min(100, Math.max(0, Number($(id).value) || 0)) / 100);
+
+// Show the first frame. Some formats work on the server but not in the browser, so this may fail.
+function firstFrame(file) {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.preload = "auto";
+    video.onloadeddata = () => {
+      const copy = document.createElement("canvas");
+      copy.width = video.videoWidth;
+      copy.height = video.videoHeight;
+      copy.getContext("2d").drawImage(video, 0, 0);
+      URL.revokeObjectURL(video.src);
+      resolve(copy);
+    };
+    video.onerror = () => resolve(null);
+    video.src = URL.createObjectURL(file);
+  });
+}
+
+function drawLine() {
+  const canvas = $("frame");
+  const width = canvas.width = picture ? picture.width : 640;
+  const height = canvas.height = picture ? picture.height : 360;
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#4b5563";
+  pen.fillRect(0, 0, width, height);
+  if (picture) pen.drawImage(picture, 0, 0);
+  const [x1, y1, x2, y2] = lineValues().map((share, i) => share * (i % 2 ? height : width));
+  const unit = width / 100;
+  pen.strokeStyle = pen.fillStyle = "#ffc800";
+  pen.lineWidth = unit * 0.5;
+  pen.beginPath(); pen.moveTo(x1, y1); pen.lineTo(x2, y2); pen.stroke();
+  for (const [x, y] of [[x1, y1], [x2, y2]]) { pen.beginPath(); pen.arc(x, y, unit, 0, 7); pen.fill(); }
+
+  // The arrow starts in the middle and points to the right-hand side of the line: "in".
+  const length = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const [sideX, sideY] = [-(y2 - y1) / length, (x2 - x1) / length];
+  const [fromX, fromY] = [(x1 + x2) / 2, (y1 + y2) / 2];
+  const [toX, toY] = [fromX + sideX * unit * 9, fromY + sideY * unit * 9];
+  pen.beginPath(); pen.moveTo(fromX, fromY); pen.lineTo(toX, toY); pen.stroke();
+  pen.beginPath();
+  pen.moveTo(toX + sideX * unit * 2, toY + sideY * unit * 2);
+  pen.lineTo(toX - sideY * unit * 1.5, toY + sideX * unit * 1.5);
+  pen.lineTo(toX + sideY * unit * 1.5, toY - sideX * unit * 1.5);
+  pen.fill();
+  pen.font = `700 ${unit * 4}px system-ui, sans-serif`;
+  pen.fillText("IN", toX + sideX * unit * 3 + unit * 2, toY + sideY * unit * 3 + unit * 1.5);
+}
+
+async function choose(file) {
+  chosenFile = file;
+  picture = await firstFrame(file);
+  nextEnd = 1;
+  $("setup").hidden = false;
+  $("count").textContent = "Count vehicles";
+  setStatus(picture ? "" : "This browser cannot show the video, but you can still set the line with the numbers.");
+  drawLine();
+}
+
+$("frame").addEventListener("click", (event) => {
+  const area = $("frame").getBoundingClientRect();
+  $("x" + nextEnd).value = Math.round(100 * (event.clientX - area.left) / area.width);
+  $("y" + nextEnd).value = Math.round(100 * (event.clientY - area.top) / area.height);
+  nextEnd = nextEnd === 1 ? 2 : 1;
+  drawLine();
+});
+ENDS.forEach((id) => $(id).addEventListener("input", drawLine));
+$("swap").addEventListener("click", () => {
+  const [x1, y1, x2, y2] = ENDS.map((id) => $(id).value);
+  [$("x1").value, $("y1").value, $("x2").value, $("y2").value] = [x2, y2, x1, y1];
+  drawLine();
+});
+
+async function showProgress() {
+  try {
+    const { done, total } = await (await callApi("/api/progress")).json();
+    if (done && $("count").disabled) setStatus(`Frame ${done}${total ? " of " + total : ""}`, "busy");
+  } catch { /* the next tick tries again */ }
+}
+
+$("count").addEventListener("click", async () => {
+  const form = new FormData();
+  form.append("file", chosenFile);
+  lineValues().forEach((value, i) => form.append(ENDS[i], value));
+  $("count").disabled = true;
+  setStatus("Loading the model. The first run also downloads the weights, about 20 MB.", "busy");
+  const timer = setInterval(showProgress, 1000);
+  try {
+    latest = await (await callApi("/api/count", { method: "POST", body: form })).json();
+    show(latest);
+    setStatus("Done.");
+  } catch (error) { setStatus(error.message, "error"); }
+  clearInterval(timer);
+  $("count").disabled = false;
+});
+
+function fillTable(id, rows, numberColumns) {
+  $(id).replaceChildren(...rows.map((values) => {
+    const row = document.createElement("tr");
+    values.forEach((value, i) => {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      if (numberColumns.includes(i)) cell.className = "num";
+    });
+    return row;
+  }));
+}
+
+function show(data) {
+  $("in").textContent = data.in;
+  $("out").textContent = data.out;
+  $("time").textContent = data.seconds;
+  $("video").src = $("save").href = data.video_url;
+  fillTable("types", data.by_type.map((r) => [r.type, r.in, r.out]), [1, 2]);
+  fillTable("events", data.events.map((e) => [e.time_seconds.toFixed(2), e.vehicle_id, e.type, e.direction]), [0, 1]);
+  $("result").hidden = false;
+  $("empty").hidden = true;
+}
+
+setupDrop("drop", choose);
+$("sample").addEventListener("click", () => loadSample("cars.webm").then(choose).catch((error) => setStatus(error.message, "error")));
+$("csv").addEventListener("click", () => download("crossings.csv", latest.csv, "text/csv"));
+</script>
+</body>
+</html>
